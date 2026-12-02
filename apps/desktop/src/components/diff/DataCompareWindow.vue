@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import "vue-virtual-scroller/dist/vue-virtual-scroller.css";
 import { useI18n } from "vue-i18n";
 import { Loader2 } from "@lucide/vue";
 import DataCompareDialog from "@/components/diff/DataCompareDialog.vue";
