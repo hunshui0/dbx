@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, ref, shallowRef, watch } from "vue";
+import { computed, defineComponent, h, nextTick, onBeforeUnmount, ref, shallowRef, watch } from "vue";
 import { DynamicScroller, DynamicScrollerItem } from "vue-virtual-scroller";
 import { createBoundedTextPreview } from "@/lib/common/boundedTextPreview";
 import { countCompareSelection, isCompareRowSelected, setCompareSelection, toggleCompareSelection } from "@/lib/dataGrid/dataCompareSelection";
@@ -65,10 +65,11 @@ import { executeWithProductionSqlGuard } from "@/lib/database/productionExecutio
 import { supportsTransaction } from "@/lib/database/databaseFeatureSupport";
 import { formatError, isManualTransactionSessionExpired } from "@/lib/backend/errorUtils";
 import { isTauriRuntime } from "@/lib/backend/tauriRuntime";
+import { openDataCompareWindow } from "@/lib/app/dataCompareWindow";
 import { promptExportSavePath } from "@/lib/export/exportPath";
 import TableMultiSelect from "@/components/diff/TableMultiSelect.vue";
 import { compactLocalTimestamp, sanitizeExportBaseName, saveTextFile } from "@/lib/export/saveTextFile";
-import { ArrowLeftRight, CheckSquare, ChevronDown, ChevronRight, Copy, Download, GitCompareArrows, Loader2, Play, RotateCcw, Square } from "@lucide/vue";
+import { ArrowLeftRight, CheckSquare, ChevronDown, ChevronRight, Copy, Download, ExternalLink, GitCompareArrows, Loader2, Maximize2, Minimize2, Play, RotateCcw, SlidersHorizontal, Square } from "@lucide/vue";
 
 const PREVIEW_LIMIT_OPTIONS = [50, 100, 200, 500];
 const SYNC_EXECUTE_BATCH_SIZE = 500;
@@ -98,8 +99,52 @@ const props = defineProps<{
   prefillDatabase?: string;
   prefillSchema?: string;
   prefillTable?: string;
+  prefillVersion?: number;
   sessionId?: string | null;
+  standalone?: boolean;
 }>();
+
+const CompareShell = defineComponent({
+  name: "DataCompareShell",
+  props: {
+    standalone: { type: Boolean, default: false },
+    open: { type: Boolean, default: false },
+    contentClass: { type: String, default: "" },
+  },
+  emits: ["update:open"],
+  setup(shellProps, { slots, emit }) {
+    return () =>
+      shellProps.standalone
+        ? h(
+            "div",
+            {
+              class: "flex h-screen w-screen flex-col overflow-hidden bg-background text-foreground p-4 gap-3",
+              "data-testid": "data-compare-standalone-root",
+            },
+            slots.default?.(),
+          )
+        : h(
+            Dialog,
+            { open: shellProps.open, "onUpdate:open": (value: boolean) => emit("update:open", value) },
+            {
+              default: () =>
+                h(
+                  DialogContent,
+                  {
+                    class: shellProps.contentClass,
+                    onInteractOutside: (event: Event) => event.preventDefault(),
+                  },
+                  { default: () => slots.default?.() },
+                ),
+            },
+          );
+  },
+});
+
+const activeView = ref<"config" | "results">("config");
+const isWideDialog = ref(false);
+const isDesktopRuntime = computed(() => isTauriRuntime());
+const dialogContentClass = computed(() => (isWideDialog.value ? "sm:max-w-[95vw] w-[95vw] h-[90vh] max-h-[90vh] flex flex-col overflow-hidden" : "sm:max-w-5xl max-h-[85vh] flex flex-col overflow-hidden"));
 
 const sourceConnectionId = ref("");
 const sourceDatabase = ref("");
@@ -670,6 +715,7 @@ async function restoreDataCompareSession(session: DataCompareSession): Promise<v
     compareProgressTotal.value = session.progress?.total ?? 0;
     compareProgressTable.value = session.progress?.table ?? "";
     comparing.value = session.status === "running";
+    activeView.value = session.status === "running" || session.batchResults.length > 0 ? "results" : "config";
     void prefetchSelectedTableColumns(selectedSourceTableNames.value);
   } finally {
     await nextTick();
@@ -713,6 +759,7 @@ async function applyDataCompareConfig(config: DataCompareConfig): Promise<void> 
   const generation = ++initializingPrefillGeneration;
   initializingPrefill = true;
   suppressConfigSave = true;
+  activeView.value = "config";
   clearResult();
   shownSessionError = "";
   try {
@@ -1202,12 +1249,53 @@ function ignoredColumnsForTable(table: string): string[] {
   return ignoredColumnOverrides.value[table] ?? [];
 }
 
+const trimStringsSelectedCount = computed(() => selectedSourceTableNames.value.filter((table) => trimStringsOverrides.value[table] === true).length);
+const allTrimStringsEnabled = computed(() => selectedSourceTableNames.value.length > 0 && trimStringsSelectedCount.value === selectedSourceTableNames.value.length);
+const someTrimStringsEnabled = computed(() => trimStringsSelectedCount.value > 0 && trimStringsSelectedCount.value < selectedSourceTableNames.value.length);
+
 function setTableTrimStrings(table: string, enabled: boolean): void {
   const next = { ...trimStringsOverrides.value };
   if (enabled) next[table] = true;
   else delete next[table];
   trimStringsOverrides.value = next;
   clearResult();
+}
+
+function setAllTablesTrimStrings(enabled: boolean): void {
+  const next = { ...trimStringsOverrides.value };
+  for (const table of selectedSourceTableNames.value) {
+    if (enabled) next[table] = true;
+    else delete next[table];
+  }
+  trimStringsOverrides.value = next;
+  clearResult();
+}
+
+function jumpToTableConfig(table: string): void {
+  activeView.value = "config";
+  if (isBatchCompare.value) {
+    expandedKeyColumnTable.value = table;
+    void loadTableColumns(table);
+  }
+}
+
+async function popOutToStandaloneWindow(): Promise<void> {
+  const result = await openDataCompareWindow(
+    sourceConnectionId.value
+      ? {
+          connectionId: sourceConnectionId.value,
+          database: sourceDatabase.value || undefined,
+          schema: sourceSchema.value || undefined,
+          table: selectedSourceTableNames.value.length === 1 ? selectedSourceTableNames.value[0] : undefined,
+        }
+      : undefined,
+    t("dataCompare.windowTitle"),
+  );
+  if (result.opened) {
+    await handleOpenChange(false);
+  } else if (result.error) {
+    toast(result.error, 4000);
+  }
 }
 
 function setKeyExclusions(table: string, rules: DataCompareKeyExclusion[]): void {
@@ -1338,6 +1426,7 @@ function startCompare(onlySourceTables?: string[]): void {
   );
   activeSessionId.value = session.id;
   applyDataCompareSession(session);
+  activeView.value = "results";
 }
 
 async function copySql() {
@@ -1683,7 +1772,7 @@ watch(
   },
 );
 watch(
-  [() => open.value, () => props.sessionId],
+  [() => open.value, () => props.sessionId, () => props.prefillVersion],
   async ([value, sessionId]) => {
     if (!value) {
       executionInterrupted = true;
@@ -1702,6 +1791,7 @@ watch(
     }
 
     activeSessionId.value = null;
+    activeView.value = "config";
     if (props.prefillConnectionId) {
       const generation = ++initializingPrefillGeneration;
       initializingPrefill = true;
@@ -1761,35 +1851,104 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <Dialog :open="open" @update:open="handleOpenChange">
-    <DialogContent class="sm:max-w-5xl max-h-[85vh] flex flex-col overflow-hidden" @interact-outside.prevent>
-      <DialogHeader>
+  <CompareShell :standalone="standalone" :open="open" :content-class="dialogContentClass" @update:open="handleOpenChange">
+    <DialogHeader v-if="!standalone" class="pr-8">
+      <div class="flex flex-wrap items-center justify-between gap-2">
         <DialogTitle class="flex items-center gap-2">
-          <GitCompareArrows class="w-4 h-4" />
+          <GitCompareArrows class="w-4 h-4 shrink-0" />
           {{ t("dataCompare.title") }}
         </DialogTitle>
-      </DialogHeader>
-
-      <div class="flex flex-wrap items-center gap-2 border-b pb-2">
-        <DataCompareConfigSelector
-          :configs="dataCompareConfigs"
-          :active-config-id="dataCompareConfigId"
-          :disabled="comparing || executionLocked"
-          @update:active-config-id="handleDataCompareConfigSelect"
-          @create="handleSaveDataCompareConfig"
-          @rename="handleRenameDataCompareConfig"
-          @duplicate="handleDuplicateDataCompareConfig"
-          @delete="handleDeleteDataCompareConfig"
-          @export="handleExportDataCompareConfig"
-          @export-all="handleExportAllDataCompareConfigs"
-          @import="handleImportDataCompareConfigs"
-        />
+        <div class="flex items-center gap-1">
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            class="h-7 gap-1 px-2 text-xs text-muted-foreground hover:text-foreground"
+            :title="isWideDialog ? t('dataCompare.restoreStandardView') : t('dataCompare.expandWideView')"
+            data-testid="data-compare-wide-toggle"
+            @click="isWideDialog = !isWideDialog"
+          >
+            <Minimize2 v-if="isWideDialog" class="h-3.5 w-3.5" />
+            <Maximize2 v-else class="h-3.5 w-3.5" />
+            {{ isWideDialog ? t("dataCompare.restoreStandardView") : t("dataCompare.expandWideView") }}
+          </Button>
+          <Button v-if="isDesktopRuntime" type="button" variant="ghost" size="sm" class="h-7 gap-1 px-2 text-xs text-muted-foreground hover:text-foreground" :title="t('dataCompare.openStandaloneWindow')" data-testid="data-compare-popout" @click="popOutToStandaloneWindow">
+            <ExternalLink class="h-3.5 w-3.5" />
+            {{ t("dataCompare.openStandaloneWindow") }}
+          </Button>
+        </div>
       </div>
+    </DialogHeader>
 
-      <div class="flex-1 min-h-0 min-w-0 overflow-auto">
-        <fieldset :disabled="executionLocked" class="space-y-4 py-2">
-          <div class="grid grid-cols-[1fr_auto_1fr] gap-4 items-start">
-            <div class="space-y-2 rounded-lg border border-blue-500/35 bg-blue-500/5 p-3">
+    <header v-else class="flex shrink-0 flex-wrap items-center justify-between gap-2">
+      <div class="flex min-w-0 items-center gap-2 text-base font-semibold">
+        <GitCompareArrows class="h-4 w-4 shrink-0 text-primary" />
+        <span class="truncate">{{ t("dataCompare.title") }}</span>
+      </div>
+      <div v-if="sourceConnectionId && targetConnectionId" class="min-w-0 truncate text-xs text-muted-foreground">{{ comparisonEndpointLabel(sourceConnectionId, sourceDatabase, sourceSchema) }} → {{ comparisonEndpointLabel(targetConnectionId, targetDatabase, targetSchema) }}</div>
+    </header>
+
+    <div class="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b pb-2">
+      <DataCompareConfigSelector
+        :configs="dataCompareConfigs"
+        :active-config-id="dataCompareConfigId"
+        :disabled="comparing || executionLocked"
+        @update:active-config-id="handleDataCompareConfigSelect"
+        @create="handleSaveDataCompareConfig"
+        @rename="handleRenameDataCompareConfig"
+        @duplicate="handleDuplicateDataCompareConfig"
+        @delete="handleDeleteDataCompareConfig"
+        @export="handleExportDataCompareConfig"
+        @export-all="handleExportAllDataCompareConfigs"
+        @import="handleImportDataCompareConfigs"
+      />
+
+      <div class="inline-flex h-8 shrink-0 items-center rounded-md border bg-muted/30 p-0.5" role="tablist" :aria-label="t('dataCompare.title')">
+        <Button
+          type="button"
+          size="sm"
+          variant="ghost"
+          role="tab"
+          class="h-7 gap-1.5 rounded-sm px-2.5 text-xs"
+          :class="activeView === 'config' ? 'bg-background text-foreground shadow-xs hover:bg-background' : 'text-muted-foreground'"
+          :aria-selected="activeView === 'config'"
+          data-testid="data-compare-view-config"
+          @click="activeView = 'config'"
+        >
+          <SlidersHorizontal class="h-3.5 w-3.5" />
+          {{ t("dataCompare.viewConfig") }}
+        </Button>
+        <Button
+          type="button"
+          size="sm"
+          variant="ghost"
+          role="tab"
+          class="h-7 gap-1.5 rounded-sm px-2.5 text-xs"
+          :class="activeView === 'results' ? 'bg-background text-foreground shadow-xs hover:bg-background' : 'text-muted-foreground'"
+          :aria-selected="activeView === 'results'"
+          data-testid="data-compare-view-results"
+          @click="activeView = 'results'"
+        >
+          <Loader2 v-if="comparing" class="h-3.5 w-3.5 animate-spin text-primary" />
+          <GitCompareArrows v-else class="h-3.5 w-3.5" />
+          {{ t("dataCompare.viewResults") }}
+          <span v-if="comparing && compareProgressTotal > 0" class="rounded bg-primary/15 px-1.5 py-0.2 text-[10px] font-medium tabular-nums text-primary"> {{ compareProgressCurrent }}/{{ compareProgressTotal }} </span>
+          <span
+            v-else-if="hasResults"
+            class="rounded px-1.5 py-0.2 text-[10px] font-medium tabular-nums"
+            :class="failedTableCount > 0 ? 'bg-destructive/15 text-destructive' : differentTableCount > 0 ? 'bg-amber-500/15 text-amber-700 dark:text-amber-400' : 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-400'"
+          >
+            {{ batchResults.length }}
+          </span>
+        </Button>
+      </div>
+    </div>
+
+    <div class="flex-1 min-h-0 min-w-0 overflow-auto">
+      <fieldset :disabled="executionLocked" class="min-w-0 w-full space-y-4 py-2">
+        <div v-show="activeView === 'config'" class="min-w-0 w-full space-y-4" data-testid="data-compare-config-panel">
+          <div class="grid grid-cols-1 gap-3 md:grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-start">
+            <div class="min-w-0 overflow-hidden space-y-2 rounded-lg border border-blue-500/35 bg-blue-500/5 p-3">
               <div class="flex items-center gap-2 text-sm font-medium text-blue-600 dark:text-blue-400">
                 <span class="inline-flex h-5 w-5 items-center justify-center rounded-full bg-blue-500/15 text-[11px] font-semibold">S</span>
                 {{ t("diff.source") }}
@@ -1829,13 +1988,13 @@ onBeforeUnmount(() => {
               />
             </div>
 
-            <div class="flex items-center pt-6">
+            <div class="flex items-center justify-center md:pt-6">
               <Button variant="ghost" size="icon" class="h-7 w-7" :title="t('diff.swap')" :disabled="comparing || executionLocked || pendingMetadataRequests > 0" @click="swapSourceTarget">
                 <ArrowLeftRight class="w-3.5 h-3.5" />
               </Button>
             </div>
 
-            <div class="space-y-2 rounded-lg border border-emerald-500/35 bg-emerald-500/5 p-3">
+            <div class="min-w-0 overflow-hidden space-y-2 rounded-lg border border-emerald-500/35 bg-emerald-500/5 p-3">
               <div class="flex items-center gap-2 text-sm font-medium text-emerald-600 dark:text-emerald-400">
                 <span class="inline-flex h-5 w-5 items-center justify-center rounded-full bg-emerald-500/15 text-[11px] font-semibold">T</span>
                 {{ t("diff.target") }}
@@ -1879,34 +2038,13 @@ onBeforeUnmount(() => {
                   content-class="w-[var(--reka-popover-trigger-width)]"
                 />
               </div>
-              <div v-else class="space-y-2 rounded-lg border p-3 text-xs">
+              <div v-else class="space-y-1.5 rounded-lg border bg-background/60 p-3 text-xs">
                 <div class="font-medium">{{ t("dataCompare.autoMatchHint") }}</div>
                 <div class="text-muted-foreground">
                   {{ t("dataCompare.matchedTables", { matched: matchedTaskCount, total: selectedSourceTableNames.length }) }}
                 </div>
-                <div v-if="missingTargetTables.length" class="text-destructive">
+                <div v-if="missingTargetTables.length" class="break-words text-destructive">
                   {{ t("dataCompare.missingTargetTables", { tables: missingTargetTables.join(", ") }) }}
-                </div>
-                <div v-if="compareTasksPreview.length" class="max-h-36 overflow-auto rounded border bg-muted/20">
-                  <div v-for="task in compareTasksPreview" :key="`${task.sourceTable}:${task.targetTable}`" class="flex items-center justify-between gap-2 border-b px-2 py-1 last:border-b-0">
-                    <span class="min-w-0 flex-1 truncate font-mono">{{ task.sourceTable }}</span>
-                    <span class="shrink-0 text-muted-foreground">→</span>
-                    <span class="min-w-0 flex-1 truncate font-mono" :class="task.matched ? '' : 'text-destructive'">
-                      {{ task.targetTable || t("dataCompare.targetTableMissing", { table: task.sourceTable }) }}
-                    </span>
-                    <Button
-                      type="button"
-                      size="sm"
-                      variant="ghost"
-                      class="h-5 shrink-0 px-1.5 text-[11px]"
-                      :disabled="!canCompareTable(task.sourceTable)"
-                      :data-preview-compare-single-table="task.sourceTable"
-                      :title="t('dataCompare.compareSingleTableHint', { table: task.sourceTable })"
-                      @click="startCompare([task.sourceTable])"
-                    >
-                      {{ t("dataCompare.compareSingleTable") }}
-                    </Button>
-                  </div>
                 </div>
               </div>
             </div>
@@ -1963,51 +2101,61 @@ onBeforeUnmount(() => {
               </div>
             </div>
 
-            <!-- Batch compare: every table keeps its own match columns. -->
+            <!-- Batch compare: unified table configuration matrix. -->
             <div v-else class="space-y-1">
-              <div class="rounded-lg border">
-                <div class="border-b bg-muted/20 px-2 py-1 text-[11px] text-muted-foreground">
-                  {{ t("dataCompare.keyColumnsPerTableHint") }}
+              <div class="rounded-lg border overflow-hidden">
+                <div class="flex flex-wrap items-center justify-between gap-2 border-b bg-muted/20 px-2.5 py-1.5 text-[11px] text-muted-foreground">
+                  <span>{{ t("dataCompare.keyColumnsPerTableHint") }}</span>
+                  <label class="inline-flex cursor-pointer items-center gap-1.5 font-medium text-foreground" :title="t('dataCompare.trimStringsHint')">
+                    <input
+                      :checked="allTrimStringsEnabled"
+                      :indeterminate="someTrimStringsEnabled"
+                      type="checkbox"
+                      class="h-3.5 w-3.5 accent-primary"
+                      :disabled="comparing || executionLocked"
+                      data-trim-strings-all
+                      @change="(event) => setAllTablesTrimStrings((event.target as HTMLInputElement).checked)"
+                    />
+                    {{ t("dataCompare.trimStringsAll") }}
+                  </label>
                 </div>
-                <div class="max-h-56 divide-y overflow-auto">
+                <div class="max-h-72 divide-y overflow-y-auto overflow-x-hidden">
                   <div v-for="row in keyColumnRows" :key="row.table">
-                    <div class="flex items-center gap-1 pr-2">
-                      <button type="button" class="dbx-compare-key-table-row flex min-w-0 flex-1 items-center gap-2 px-2 py-1.5 text-left text-xs hover:bg-muted/40" :data-key-column-table="row.table" @click="toggleKeyColumnTable(row.table)">
+                    <div class="flex min-w-0 items-center gap-1.5 pr-2">
+                      <button type="button" class="dbx-compare-key-table-row flex min-w-0 flex-1 items-center gap-2 px-2.5 py-1.5 text-left text-xs hover:bg-muted/40" :data-key-column-table="row.table" @click="toggleKeyColumnTable(row.table)">
                         <ChevronDown v-if="expandedKeyColumnTable === row.table" class="h-3.5 w-3.5 shrink-0" />
                         <ChevronRight v-else class="h-3.5 w-3.5 shrink-0" />
                         <span class="min-w-0 flex-1 truncate font-mono">{{ row.table }}</span>
+                        <span v-if="!row.matched" class="shrink-0 rounded bg-destructive/15 px-1.5 py-0.5 text-[10px] font-medium text-destructive">{{ t("dataCompare.targetMissingBadge") }}</span>
                         <span v-if="whereConditionOverrides[row.table]?.trim()" class="shrink-0 text-[10px] text-primary" :title="whereConditionOverrides[row.table]">{{ t("dataCompare.whereConditionActive") }}</span>
                         <span v-if="trimStringsOverrides[row.table]" class="shrink-0 text-[10px] text-primary">{{ t("dataCompare.trimStringsActive") }}</span>
-                        <span class="min-w-0 max-w-[40%] shrink-0 truncate font-mono" :class="row.columns.length > 0 ? (row.manual ? 'text-foreground' : 'text-muted-foreground') : 'text-destructive'">
+                        <span class="min-w-0 max-w-[35%] shrink-0 truncate font-mono" :class="row.columns.length > 0 ? (row.manual ? 'text-foreground' : 'text-muted-foreground') : 'text-destructive'">
                           {{ row.loading ? t("dataCompare.keyColumnsLoading") : row.columns.length > 0 ? row.columns.join(", ") : t("dataCompare.keyColumnsNeedsSelection") }}
                         </span>
                         <span class="shrink-0 rounded px-1.5 py-0.5 text-[10px] font-medium" :class="row.status === 'manual' ? 'bg-primary/15 text-primary' : row.status === 'auto' ? 'bg-muted text-muted-foreground' : 'bg-destructive/15 text-destructive'">
                           {{ row.status === "manual" ? t("dataCompare.keyColumnsStatusManual") : row.status === "auto" ? t("dataCompare.keyColumnsStatusAuto") : t("dataCompare.keyColumnsNeedsSelection") }}
                         </span>
                       </button>
+                      <label class="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded px-1.5 py-1 text-[11px] text-muted-foreground hover:bg-muted/40 hover:text-foreground" :data-trim-strings-table="row.table" :title="t('dataCompare.trimStringsHint')" @click.stop>
+                        <input
+                          :checked="trimStringsOverrides[row.table] === true"
+                          type="checkbox"
+                          class="h-3.5 w-3.5 accent-primary"
+                          :disabled="comparing || executionLocked"
+                          :data-trim-strings-checkbox="row.table"
+                          @change="(event) => setTableTrimStrings(row.table, (event.target as HTMLInputElement).checked)"
+                        />
+                        <span>{{ t("dataCompare.trimStringsShort") }}</span>
+                      </label>
                       <Button type="button" size="sm" variant="outline" class="h-6 shrink-0 px-2 text-[11px]" :disabled="!canCompareTable(row.table)" :data-compare-single-table="row.table" :title="t('dataCompare.compareSingleTableHint', { table: row.table })" @click="startCompare([row.table])">
                         <GitCompareArrows class="h-3 w-3 mr-1" />
                         {{ t("dataCompare.compareSingleTable") }}
                       </Button>
                     </div>
-                    <div v-if="expandedKeyColumnTable === row.table" :data-key-column-panel="row.table" class="space-y-1 border-t bg-muted/10 px-2 py-2">
+                    <div v-if="expandedKeyColumnTable === row.table" :data-key-column-panel="row.table" class="space-y-1.5 border-t bg-muted/10 px-3 py-2">
                       <CompareKeyColumnsSelect :model-value="row.columns" :columns="columnsForTable(row.table)" :loading="row.loading" :disabled="comparing || executionLocked" @update:model-value="(columns) => setTableKeyColumns(row.table, columns)" />
                       <CompareTableCondition v-model="whereConditionOverrides[row.table]" :table="row.table" :disabled="comparing || executionLocked" />
                       <CompareKeyExclusions :model-value="keyExclusionOverrides[row.table] ?? []" :columns="row.columns" :column-info="columnsForTable(row.table)" :disabled="comparing || executionLocked" @update:model-value="(rules) => setKeyExclusions(row.table, rules)" />
-                      <div class="rounded-md border bg-muted/20 px-2 py-1.5 space-y-1" :data-trim-strings-table="row.table">
-                        <label class="flex items-center gap-2 text-xs font-medium">
-                          <input
-                            :checked="trimStringsOverrides[row.table] === true"
-                            type="checkbox"
-                            class="h-3.5 w-3.5 accent-primary"
-                            :disabled="comparing || executionLocked"
-                            :data-trim-strings-checkbox="row.table"
-                            @change="(event) => setTableTrimStrings(row.table, (event.target as HTMLInputElement).checked)"
-                          />
-                          {{ t("dataCompare.trimStrings") }}
-                        </label>
-                        <p class="text-[11px] text-muted-foreground">{{ t("dataCompare.trimStringsHint") }}</p>
-                      </div>
                       <div class="flex flex-wrap items-center gap-2 text-[11px]">
                         <span data-key-column-hint :class="row.error || (row.status === 'missing' && row.matched) ? 'text-destructive' : 'text-muted-foreground'">{{ row.hint }}</span>
                         <Button v-if="row.manual" size="sm" variant="ghost" class="h-6 px-1.5 text-[11px]" :disabled="comparing || executionLocked" @click="clearTableKeyColumnsOverride(row.table)">
@@ -2123,16 +2271,27 @@ onBeforeUnmount(() => {
               <p class="text-[11px] text-muted-foreground">{{ t("dataCompare.nullEqualsEmptyHint") }}</p>
             </div>
           </div>
+        </div>
 
+        <div v-show="activeView === 'results'" class="min-w-0 w-full space-y-3" data-testid="data-compare-results-panel">
           <div v-if="comparing" class="flex items-center gap-2 rounded-lg border border-primary/30 bg-primary/5 px-3 py-2 text-xs text-muted-foreground">
-            <Loader2 class="h-3.5 w-3.5 animate-spin text-primary" />
-            <span>{{ compareProgressLabel || t("diff.progress.comparing") }}</span>
+            <Loader2 class="h-3.5 w-3.5 shrink-0 animate-spin text-primary" />
+            <span class="min-w-0 break-words">{{ compareProgressLabel || t("diff.progress.comparing") }}</span>
           </div>
 
-          <div v-if="hasResults" class="space-y-3">
+          <div v-if="!hasResults && !comparing" class="flex flex-col items-center justify-center gap-3 rounded-lg border border-dashed py-12 text-center text-xs text-muted-foreground">
+            <GitCompareArrows class="h-7 w-7 opacity-40" />
+            <p class="max-w-md">{{ t("dataCompare.noResultsYet") }}</p>
+            <Button type="button" size="sm" variant="outline" class="h-7 text-xs" @click="activeView = 'config'">
+              <SlidersHorizontal class="mr-1.5 h-3.5 w-3.5" />
+              {{ t("dataCompare.backToConfig") }}
+            </Button>
+          </div>
+
+          <div v-if="hasResults" class="min-w-0 space-y-3">
             <div class="rounded-lg border p-3 text-sm space-y-2">
               <div class="flex flex-wrap items-start justify-between gap-2">
-                <div class="min-w-0 space-y-2">
+                <div class="min-w-0 flex-1 space-y-2">
                   <div>{{ summary }}</div>
                   <div v-if="toleranceTotals.rows" class="text-xs text-amber-700 dark:text-amber-400">{{ t("dataCompare.toleranceMatchedSummary", toleranceTotals) }}</div>
                   <div v-if="nullEmptyTotals.rows" class="text-xs text-amber-700 dark:text-amber-400">{{ t("dataCompare.nullEmptyMatchedSummary", nullEmptyTotals) }}</div>
@@ -2148,10 +2307,16 @@ onBeforeUnmount(() => {
                     {{ t("dataCompare.ignoredColumnsNotFound", { columns: unmatchedIgnoredColumns.join(", ") }) }}
                   </div>
                 </div>
-                <Button v-if="canExportDiffs" size="sm" variant="outline" class="h-7 shrink-0 text-xs" :disabled="exportingDiffs" @click="exportDiffResultsXlsx">
-                  <Download class="h-3.5 w-3.5" />
-                  {{ t(batchResults.some((item) => item.diff.toleranceMatches?.length || item.diff.nullEmptyMatches?.length) ? "dataCompare.exportDetailsWithTolerance" : "dataCompare.exportDiff") }}
-                </Button>
+                <div class="flex shrink-0 flex-wrap items-center gap-1.5">
+                  <Button type="button" size="sm" variant="outline" class="h-7 text-xs" data-testid="data-compare-back-to-config" @click="activeView = 'config'">
+                    <SlidersHorizontal class="mr-1 h-3.5 w-3.5" />
+                    {{ t("dataCompare.backToConfig") }}
+                  </Button>
+                  <Button v-if="canExportDiffs" size="sm" variant="outline" class="h-7 shrink-0 text-xs" :disabled="exportingDiffs" @click="exportDiffResultsXlsx">
+                    <Download class="h-3.5 w-3.5" />
+                    {{ t(batchResults.some((item) => item.diff.toleranceMatches?.length || item.diff.nullEmptyMatches?.length) ? "dataCompare.exportDetailsWithTolerance" : "dataCompare.exportDiff") }}
+                  </Button>
+                </div>
               </div>
             </div>
 
@@ -2207,8 +2372,14 @@ onBeforeUnmount(() => {
             </div>
 
             <div class="rounded-lg border overflow-hidden">
-              <div class="max-h-64 overflow-auto">
-                <table class="w-full text-xs">
+              <div class="max-h-72 overflow-y-auto overflow-x-hidden">
+                <table class="w-full table-fixed text-xs">
+                  <colgroup>
+                    <col class="w-[18%]" />
+                    <col class="w-[18%]" />
+                    <col class="w-[16%]" />
+                    <col class="w-[48%]" />
+                  </colgroup>
                   <thead class="bg-muted sticky top-0 z-10">
                     <tr>
                       <th class="px-3 py-2 text-left font-medium">{{ t("diff.table") }}</th>
@@ -2219,14 +2390,15 @@ onBeforeUnmount(() => {
                   </thead>
                   <tbody>
                     <tr v-for="item in batchResults" :key="`${item.sourceTable}:${item.targetTable}`" class="border-t">
-                      <td class="px-3 py-2 align-top font-mono">{{ item.sourceTable }}</td>
-                      <td class="px-3 py-2 align-top font-mono text-muted-foreground">{{ item.targetTable }}</td>
+                      <td class="px-3 py-2 align-top font-mono break-all">{{ item.sourceTable }}</td>
+                      <td class="px-3 py-2 align-top font-mono text-muted-foreground break-all">{{ item.targetTable }}</td>
                       <td class="px-3 py-2 align-top">
                         <span class="inline-flex rounded px-2 py-0.5 text-[11px]" :class="resultStatusClass(item.status)">
                           {{ resultStatusLabel(item.status, !!item.diff.toleranceMatches?.length || !!item.diff.nullEmptyMatches?.length) }}
                         </span>
-                        <div v-if="isBatchCompare" class="mt-1">
+                        <div class="mt-1 flex flex-wrap gap-1">
                           <Button
+                            v-if="isBatchCompare"
                             type="button"
                             size="sm"
                             variant="ghost"
@@ -2239,10 +2411,14 @@ onBeforeUnmount(() => {
                             <RotateCcw class="h-3 w-3 mr-1" />
                             {{ t("dataCompare.compareSingleTable") }}
                           </Button>
+                          <Button type="button" size="sm" variant="ghost" class="h-6 px-1.5 text-[11px] text-muted-foreground" :disabled="comparing || executionLocked" @click="jumpToTableConfig(item.sourceTable)">
+                            <SlidersHorizontal class="h-3 w-3 mr-1" />
+                            {{ t("dataCompare.editTableConfig") }}
+                          </Button>
                         </div>
                       </td>
-                      <td class="px-3 py-2 align-top text-muted-foreground">
-                        <div v-if="item.status === 'error'" class="text-destructive">{{ item.error }}</div>
+                      <td class="px-3 py-2 align-top text-muted-foreground break-words">
+                        <div v-if="item.status === 'error'" class="break-words text-destructive">{{ item.error }}</div>
                         <template v-else>
                           <div>
                             {{
@@ -2420,66 +2596,66 @@ onBeforeUnmount(() => {
               {{ t("diff.syncSummary", { success: executeTotal - syncErrors.length, failed: syncErrors.length }) }}
             </Label>
             <div class="max-h-32 overflow-auto border rounded-lg bg-destructive/5 p-2 space-y-1">
-              <div v-for="(err, i) in syncErrors" :key="i" class="text-xs font-mono">
+              <div v-for="(err, i) in syncErrors" :key="i" class="break-words text-xs font-mono">
                 <span class="text-destructive">{{ err.error }}</span>
                 <span class="text-muted-foreground ml-1">— {{ err.sql.slice(0, 80) }}{{ err.sql.length > 80 ? "..." : "" }}</span>
               </div>
             </div>
           </div>
-        </fieldset>
-      </div>
+        </div>
+      </fieldset>
+    </div>
 
-      <DialogFooter v-if="!hasResults">
-        <Button variant="outline" size="sm" @click="handleOpenChange(false)">{{ t("common.close") }}</Button>
-        <span v-if="compareProgressLabel" class="text-xs text-muted-foreground self-center">{{ compareProgressLabel }}</span>
-        <Button size="sm" :disabled="!canCompare || comparing" @click="startCompare()">
-          <Loader2 v-if="comparing" class="w-3.5 h-3.5 animate-spin mr-1" />
-          <GitCompareArrows v-else class="w-3.5 h-3.5 mr-1" />
-          {{ t("dataCompare.compare") }}
-        </Button>
-      </DialogFooter>
+    <DialogFooter v-if="!hasResults" :class="standalone ? 'rounded-none' : ''">
+      <Button variant="outline" size="sm" @click="handleOpenChange(false)">{{ t("common.close") }}</Button>
+      <span v-if="compareProgressLabel" class="text-xs text-muted-foreground self-center">{{ compareProgressLabel }}</span>
+      <Button size="sm" :disabled="!canCompare || comparing" @click="startCompare()">
+        <Loader2 v-if="comparing" class="w-3.5 h-3.5 animate-spin mr-1" />
+        <GitCompareArrows v-else class="w-3.5 h-3.5 mr-1" />
+        {{ t("dataCompare.compare") }}
+      </Button>
+    </DialogFooter>
 
-      <DialogFooter v-else class="flex items-center gap-2">
-        <Button variant="outline" size="sm" :disabled="(executing && manualTransaction) || resolvingTransaction" @click="handleOpenChange(false)">{{ t("common.close") }}</Button>
-        <Button variant="outline" size="sm" :disabled="comparing || executionLocked || !canCompare" @click="startCompare()">
-          <Loader2 v-if="comparing" class="w-3 h-3 animate-spin mr-1" />
-          <RotateCcw v-else class="w-3 h-3 mr-1" />
-          {{ t("dataCompare.recompare") }}
-        </Button>
-        <span v-if="comparing" class="text-xs text-muted-foreground mr-auto">{{ compareProgressLabel || t("diff.progress.comparing") }}</span>
-        <span v-else-if="executing" class="text-xs text-muted-foreground mr-auto">
-          {{ t("diff.syncProgress", { current: executedCount, total: executeTotal }) }}
-        </span>
-        <span v-else-if="planningSync" class="text-xs text-muted-foreground mr-auto">
-          {{ t("dataCompare.planningSync") }}
-        </span>
-        <span v-else class="text-xs text-muted-foreground mr-auto">
-          {{
-            t("dataCompare.planSummary", {
-              inserts: syncPlan.insertCount,
-              updates: syncPlan.updateCount,
-              deletes: syncPlan.deleteCount,
-              statements: syncPlan.statementCount,
-            })
-          }}
-        </span>
-        <Button variant="outline" size="sm" :disabled="!syncPlan.syncSql.trim()" @click="copySql"> <Copy class="w-3 h-3 mr-1" /> {{ t("diff.copySql") }} </Button>
-        <Button variant="outline" size="sm" :disabled="comparing || planningSync" @click="exportComparisonReport"> <Download class="w-3 h-3 mr-1" /> {{ t("dataCompare.reportDownload") }} </Button>
-        <template v-if="txnSessionId && !executing">
-          <span class="text-xs text-muted-foreground">{{ t("dataCompare.pendingTransaction") }}</span>
-          <Button variant="outline" size="sm" :disabled="resolvingTransaction" @click="finishTransaction(false)">{{ t("toolbar.rollback") }}</Button>
-          <Button size="sm" :disabled="resolvingTransaction || transactionFailed" @click="finishTransaction(true)">{{ t("toolbar.commit") }}</Button>
-        </template>
-        <label v-else-if="canUseManualTransaction" class="flex items-center gap-2 text-xs" :title="t('dataCompare.manualTransactionHint')">
-          <input v-model="manualTransaction" type="checkbox" :disabled="executionLocked" />
-          {{ t("toolbar.manualTransaction") }}
-        </label>
-        <Button v-if="!txnSessionId" size="sm" :disabled="planningSync || comparing || executionLocked || syncPlan.statementCount === 0" @click="executeSql">
-          <Loader2 v-if="executing" class="w-3 h-3 animate-spin mr-1" />
-          <Play v-else class="w-3 h-3 mr-1" />
-          {{ t("diff.executeSync") }}
-        </Button>
-      </DialogFooter>
-    </DialogContent>
-  </Dialog>
+    <DialogFooter v-else :class="['flex flex-wrap items-center gap-2', standalone ? 'rounded-none' : '']">
+      <Button variant="outline" size="sm" :disabled="(executing && manualTransaction) || resolvingTransaction" @click="handleOpenChange(false)">{{ t("common.close") }}</Button>
+      <Button variant="outline" size="sm" :disabled="comparing || executionLocked || !canCompare" @click="startCompare()">
+        <Loader2 v-if="comparing" class="w-3 h-3 animate-spin mr-1" />
+        <RotateCcw v-else class="w-3 h-3 mr-1" />
+        {{ t("dataCompare.recompare") }}
+      </Button>
+      <span v-if="comparing" class="min-w-0 text-xs text-muted-foreground mr-auto">{{ compareProgressLabel || t("diff.progress.comparing") }}</span>
+      <span v-else-if="executing" class="min-w-0 text-xs text-muted-foreground mr-auto">
+        {{ t("diff.syncProgress", { current: executedCount, total: executeTotal }) }}
+      </span>
+      <span v-else-if="planningSync" class="min-w-0 text-xs text-muted-foreground mr-auto">
+        {{ t("dataCompare.planningSync") }}
+      </span>
+      <span v-else class="min-w-0 text-xs text-muted-foreground mr-auto">
+        {{
+          t("dataCompare.planSummary", {
+            inserts: syncPlan.insertCount,
+            updates: syncPlan.updateCount,
+            deletes: syncPlan.deleteCount,
+            statements: syncPlan.statementCount,
+          })
+        }}
+      </span>
+      <Button variant="outline" size="sm" :disabled="!syncPlan.syncSql.trim()" @click="copySql"> <Copy class="w-3 h-3 mr-1" /> {{ t("diff.copySql") }} </Button>
+      <Button variant="outline" size="sm" :disabled="comparing || planningSync" @click="exportComparisonReport"> <Download class="w-3 h-3 mr-1" /> {{ t("dataCompare.reportDownload") }} </Button>
+      <template v-if="txnSessionId && !executing">
+        <span class="text-xs text-muted-foreground">{{ t("dataCompare.pendingTransaction") }}</span>
+        <Button variant="outline" size="sm" :disabled="resolvingTransaction" @click="finishTransaction(false)">{{ t("toolbar.rollback") }}</Button>
+        <Button size="sm" :disabled="resolvingTransaction || transactionFailed" @click="finishTransaction(true)">{{ t("toolbar.commit") }}</Button>
+      </template>
+      <label v-else-if="canUseManualTransaction" class="flex items-center gap-2 text-xs" :title="t('dataCompare.manualTransactionHint')">
+        <input v-model="manualTransaction" type="checkbox" :disabled="executionLocked" />
+        {{ t("toolbar.manualTransaction") }}
+      </label>
+      <Button v-if="!txnSessionId" size="sm" :disabled="planningSync || comparing || executionLocked || syncPlan.statementCount === 0" @click="executeSql">
+        <Loader2 v-if="executing" class="w-3 h-3 animate-spin mr-1" />
+        <Play v-else class="w-3 h-3 mr-1" />
+        {{ t("diff.executeSync") }}
+      </Button>
+    </DialogFooter>
+  </CompareShell>
 </template>

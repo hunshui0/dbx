@@ -706,22 +706,35 @@ describe("DataCompareDialog match columns", () => {
     expect(keyColumnRow("ORDERS")).not.toBeNull();
   });
 
-  it("compares a single table from the target matched preview list using its per-table trim option", async () => {
+  it("supports inline and bulk trim toggles in the unified table config matrix and switches to results view on compare", async () => {
     setupMocks();
     await openWithPrefilledSource("USERS");
-
-    const singleCheckbox = document.querySelector<HTMLInputElement>('[data-trim-strings-checkbox="USERS"]');
-    singleCheckbox!.checked = true;
-    singleCheckbox!.dispatchEvent(new Event("change", { bubbles: true }));
-    await flushAsyncSetup();
 
     tableSelectionRow("ORDERS")?.click();
     await flushAsyncSetup();
 
-    const previewSingleBtn = document.querySelector<HTMLButtonElement>('[data-preview-compare-single-table="USERS"]');
-    expect(previewSingleBtn).not.toBeNull();
-    expect(previewSingleBtn?.disabled).toBe(false);
-    previewSingleBtn!.click();
+    const bulkTrimCheckbox = document.querySelector<HTMLInputElement>("[data-trim-strings-all]");
+    expect(bulkTrimCheckbox).not.toBeNull();
+    expect(bulkTrimCheckbox?.checked).toBe(false);
+
+    bulkTrimCheckbox!.checked = true;
+    bulkTrimCheckbox!.dispatchEvent(new Event("change", { bubbles: true }));
+    await flushAsyncSetup();
+
+    const usersTrim = document.querySelector<HTMLInputElement>('[data-trim-strings-checkbox="USERS"]');
+    const ordersTrim = document.querySelector<HTMLInputElement>('[data-trim-strings-checkbox="ORDERS"]');
+    expect(usersTrim?.checked).toBe(true);
+    expect(ordersTrim?.checked).toBe(true);
+
+    // Uncheck ORDERS inline without expanding the row.
+    ordersTrim!.checked = false;
+    ordersTrim!.dispatchEvent(new Event("change", { bubbles: true }));
+    await flushAsyncSetup();
+
+    const singleUsersBtn = document.querySelector<HTMLButtonElement>('[data-compare-single-table="USERS"]');
+    expect(singleUsersBtn).not.toBeNull();
+    expect(singleUsersBtn?.disabled).toBe(false);
+    singleUsersBtn!.click();
     await flushAsyncSetup();
 
     expect(mocks.prepareDataCompareFromTables).toHaveBeenCalledTimes(1);
@@ -730,6 +743,30 @@ describe("DataCompareDialog match columns", () => {
       targetTable: "USERS",
       trimStrings: true,
     });
+
+    // Running a comparison switches to the Results tab automatically.
+    const resultsTab = document.querySelector<HTMLButtonElement>('[data-testid="data-compare-view-results"]');
+    const configTab = document.querySelector<HTMLButtonElement>('[data-testid="data-compare-view-config"]');
+    expect(resultsTab?.getAttribute("aria-selected")).toBe("true");
+    expect(configTab?.getAttribute("aria-selected")).toBe("false");
+
+    // Switching back to Config preserves the multi-table selection.
+    configTab!.click();
+    await flushAsyncSetup();
+    expect(configTab?.getAttribute("aria-selected")).toBe("true");
+    expect(keyColumnRow("USERS")).not.toBeNull();
+    expect(keyColumnRow("ORDERS")).not.toBeNull();
+  });
+
+  it("renders directly without a modal backdrop in standalone window mode", async () => {
+    setupMocks();
+    mountDialog({ open: true, standalone: true, prefillConnectionId: "src", prefillDatabase: "app", prefillSchema: "public", prefillTable: "USERS" });
+    await flushAsyncSetup();
+
+    expect(document.querySelector('[data-testid="data-compare-standalone-root"]')).not.toBeNull();
+    expect(document.querySelector('[data-testid="data-compare-wide-toggle"]')).toBeNull();
+    expect(document.querySelector('[data-testid="data-compare-view-config"]')).not.toBeNull();
+    expect(document.querySelector('[data-testid="data-compare-view-results"]')).not.toBeNull();
   });
 
   it("offers per-table single recompare buttons in batch comparison results", async () => {

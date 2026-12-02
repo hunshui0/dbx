@@ -4,9 +4,10 @@ import { useI18n } from "vue-i18n";
 import { Button } from "@/components/ui/button";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { Copy, Download, Pencil, Plus, Trash2, Upload } from "@lucide/vue";
+import { ChevronDown, Copy, Download, Pencil, Plus, Trash2, Upload } from "@lucide/vue";
 import { isTauriRuntime } from "@/lib/backend/tauriRuntime";
 import type { DataCompareConfig } from "@/composables/useDataCompareConfig";
 
@@ -112,9 +113,9 @@ async function onImportFileChange(event: Event) {
 </script>
 
 <template>
-  <div class="flex flex-wrap items-center gap-2">
+  <div class="flex min-w-0 flex-wrap items-center gap-1.5">
     <Select :model-value="activeConfigId" :disabled="disabled" @update:model-value="onSelectChange">
-      <SelectTrigger class="h-8 min-w-[200px] text-xs" data-testid="data-compare-config-select">
+      <SelectTrigger class="h-8 min-w-[180px] max-w-[260px] text-xs" data-testid="data-compare-config-select">
         <SelectValue :placeholder="t('dataCompare.configSelect')" />
       </SelectTrigger>
       <SelectContent>
@@ -122,36 +123,46 @@ async function onImportFileChange(event: Event) {
       </SelectContent>
     </Select>
 
-    <Button variant="outline" size="icon" class="h-8 w-8" :disabled="disabled" :title="t('dataCompare.configNew')" :aria-label="t('dataCompare.configNew')" data-testid="data-compare-config-create" @click="emit('create')">
+    <Button variant="outline" size="icon" class="h-8 w-8 shrink-0" :disabled="disabled" :title="t('dataCompare.configNew')" :aria-label="t('dataCompare.configNew')" data-testid="data-compare-config-create" @click="emit('create')">
       <Plus class="h-4 w-4" />
     </Button>
 
-    <Button v-if="activeConfig" variant="outline" size="icon" class="h-8 w-8" :disabled="disabled" :title="t('dataCompare.configRename')" :aria-label="t('dataCompare.configRename')" data-testid="data-compare-config-rename" @click="startRename(activeConfig)">
+    <Button v-if="activeConfig" variant="outline" size="icon" class="h-8 w-8 shrink-0" :disabled="disabled" :title="t('dataCompare.configRename')" :aria-label="t('dataCompare.configRename')" data-testid="data-compare-config-rename" @click="startRename(activeConfig)">
       <Pencil class="h-4 w-4" />
     </Button>
 
-    <Button v-if="activeConfig" variant="outline" size="icon" class="h-8 w-8" :disabled="disabled" :title="t('dataCompare.configDuplicate')" :aria-label="t('dataCompare.configDuplicate')" data-testid="data-compare-config-duplicate" @click="emit('duplicate', activeConfig.id)">
+    <Button v-if="activeConfig" variant="outline" size="icon" class="h-8 w-8 shrink-0" :disabled="disabled" :title="t('dataCompare.configDuplicate')" :aria-label="t('dataCompare.configDuplicate')" data-testid="data-compare-config-duplicate" @click="emit('duplicate', activeConfig.id)">
       <Copy class="h-4 w-4" />
     </Button>
 
-    <Button v-if="activeConfig" variant="outline" size="icon" class="h-8 w-8" :disabled="disabled" :title="t('dataCompare.configDelete')" :aria-label="t('dataCompare.configDelete')" data-testid="data-compare-config-delete" @click="emit('delete', activeConfig.id)">
+    <Button v-if="activeConfig" variant="outline" size="icon" class="h-8 w-8 shrink-0" :disabled="disabled" :title="t('dataCompare.configDelete')" :aria-label="t('dataCompare.configDelete')" data-testid="data-compare-config-delete" @click="emit('delete', activeConfig.id)">
       <Trash2 class="h-4 w-4" />
     </Button>
 
-    <Button variant="outline" size="sm" class="h-8 gap-1 px-2.5 text-xs" :disabled="disabled" :title="t('dataCompare.configExport')" :aria-label="t('dataCompare.configExport')" data-testid="data-compare-config-export" @click="emit('export', activeConfig)">
-      <Download class="h-3.5 w-3.5" />
-      {{ t("dataCompare.configExport") }}
-    </Button>
-
-    <Button v-if="configs.length > 0" variant="outline" size="sm" class="h-8 gap-1 px-2.5 text-xs" :disabled="disabled" :title="t('dataCompare.configExportAll')" :aria-label="t('dataCompare.configExportAll')" data-testid="data-compare-config-export-all" @click="emit('exportAll', configs)">
-      <Download class="h-3.5 w-3.5" />
-      {{ t("dataCompare.configExportAll") }}
-    </Button>
-
-    <Button variant="outline" size="sm" class="h-8 gap-1 px-2.5 text-xs" :disabled="disabled" :title="t('dataCompare.configImport')" :aria-label="t('dataCompare.configImport')" data-testid="data-compare-config-import" @click="openImportDialog">
-      <Upload class="h-3.5 w-3.5" />
-      {{ t("dataCompare.configImport") }}
-    </Button>
+    <DropdownMenu>
+      <DropdownMenuTrigger as-child>
+        <Button variant="outline" size="sm" class="h-8 shrink-0 gap-1 px-2.5 text-xs" :disabled="disabled" :title="t('dataCompare.configTransferMenu')" :aria-label="t('dataCompare.configTransferMenu')" data-testid="data-compare-config-transfer-menu">
+          <Download class="h-3.5 w-3.5" />
+          {{ t("dataCompare.configTransferMenu") }}
+          <ChevronDown class="h-3 w-3 opacity-70" />
+        </Button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="start" class="w-44">
+        <DropdownMenuItem class="text-xs" data-testid="data-compare-config-export" @select="emit('export', activeConfig)">
+          <Download class="mr-2 h-3.5 w-3.5" />
+          {{ t("dataCompare.configExport") }}
+        </DropdownMenuItem>
+        <DropdownMenuItem v-if="configs.length > 0" class="text-xs" data-testid="data-compare-config-export-all" @select="emit('exportAll', configs)">
+          <Download class="mr-2 h-3.5 w-3.5" />
+          {{ t("dataCompare.configExportAll") }}
+        </DropdownMenuItem>
+        <DropdownMenuSeparator />
+        <DropdownMenuItem class="text-xs" data-testid="data-compare-config-import" @select="openImportDialog">
+          <Upload class="mr-2 h-3.5 w-3.5" />
+          {{ t("dataCompare.configImport") }}
+        </DropdownMenuItem>
+      </DropdownMenuContent>
+    </DropdownMenu>
 
     <Dialog v-model:open="renameDialogOpen">
       <DialogContent class="sm:max-w-[400px]">

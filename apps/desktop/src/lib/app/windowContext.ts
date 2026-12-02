@@ -1,10 +1,19 @@
 import { isTauriRuntime } from "@/lib/backend/tauriRuntime";
 
+export interface DataCompareWindowPrefill {
+  connectionId?: string;
+  database?: string;
+  schema?: string;
+  table?: string;
+}
+
 export type WindowContext =
   | { kind: "main"; windowLabel: "main" }
   | { kind: "detached-tab"; windowLabel: string; tabId: string }
   /** A floating plugin window: one plugin workbench rendered outside the shell (§8.3 surface "window"). */
-  | { kind: "plugin-window"; windowLabel: string; pluginId: string; contributionId: string; creatorLabel: string; pluginContext?: Record<string, unknown> };
+  | { kind: "plugin-window"; windowLabel: string; pluginId: string; contributionId: string; creatorLabel: string; pluginContext?: Record<string, unknown> }
+  /** Standalone OS window hosting the Data Compare workspace alongside the main SQL workbench. */
+  | { kind: "data-compare-window"; windowLabel: string; prefill?: DataCompareWindowPrefill };
 
 const DETACHED_WINDOW_PARAM = "dbxDetachedTab";
 const PLUGIN_WINDOW_PARAM = "dbxPluginWindow";
@@ -13,6 +22,12 @@ const PLUGIN_WINDOW_CONTEXT_PARAM = "dbxPluginWindowContext";
 /** Label of the window that created this floating window, so the widget can report liveness back to it. */
 const PLUGIN_WINDOW_CREATOR_PARAM = "dbxPluginWindowFrom";
 const FLOATING_WINDOW_LABEL_PREFIX = "plugin-floating-";
+const DATA_COMPARE_WINDOW_PARAM = "dbxDataCompare";
+const DATA_COMPARE_CONNECTION_PARAM = "dbxDataCompareConn";
+const DATA_COMPARE_DATABASE_PARAM = "dbxDataCompareDb";
+const DATA_COMPARE_SCHEMA_PARAM = "dbxDataCompareSchema";
+const DATA_COMPARE_TABLE_PARAM = "dbxDataCompareTable";
+export const DATA_COMPARE_WINDOW_LABEL = "data-compare";
 /** Bound for the URL-carried plugin context: it is routing state, not a data channel. */
 export const MAX_PLUGIN_WINDOW_CONTEXT_BYTES = 4 * 1024;
 
@@ -112,6 +127,20 @@ export function resolveWindowContext(): WindowContext {
     return cachedContext;
   }
 
+  if (search.get(DATA_COMPARE_WINDOW_PARAM) === "1") {
+    const connectionId = search.get(DATA_COMPARE_CONNECTION_PARAM)?.trim() || undefined;
+    const database = search.get(DATA_COMPARE_DATABASE_PARAM)?.trim() || undefined;
+    const schema = search.get(DATA_COMPARE_SCHEMA_PARAM)?.trim() || undefined;
+    const table = search.get(DATA_COMPARE_TABLE_PARAM)?.trim() || undefined;
+    const prefill = connectionId || database || schema || table ? { connectionId, database, schema, table } : undefined;
+    cachedContext = {
+      kind: "data-compare-window",
+      windowLabel: DATA_COMPARE_WINDOW_LABEL,
+      ...(prefill ? { prefill } : {}),
+    };
+    return cachedContext;
+  }
+
   cachedContext = { kind: "main", windowLabel: "main" };
   return cachedContext;
 }
@@ -124,6 +153,19 @@ export function isFloatingPluginWindow(): boolean {
   return resolveWindowContext().kind === "plugin-window";
 }
 
+export function isDataCompareWindow(): boolean {
+  return resolveWindowContext().kind === "data-compare-window";
+}
+
+export function dataCompareWindowPrefill(): DataCompareWindowPrefill | undefined {
+  const context = resolveWindowContext();
+  return context.kind === "data-compare-window" ? context.prefill : undefined;
+}
+
+export function resetWindowContextCacheForTests(): void {
+  cachedContext = undefined;
+}
+
 export function detachedTabId(): string | undefined {
   const context = resolveWindowContext();
   return context.kind === "detached-tab" ? context.tabId : undefined;
@@ -132,6 +174,18 @@ export function detachedTabId(): string | undefined {
 export function detachedWindowUrl(tabId: string): string {
   const url = new URL(window.location.href);
   url.search = new URLSearchParams({ [DETACHED_WINDOW_PARAM]: tabId }).toString();
+  url.hash = "";
+  return url.toString();
+}
+
+export function dataCompareWindowUrl(prefill?: DataCompareWindowPrefill): string {
+  const url = new URL(window.location.href);
+  const search = new URLSearchParams({ [DATA_COMPARE_WINDOW_PARAM]: "1" });
+  if (prefill?.connectionId) search.set(DATA_COMPARE_CONNECTION_PARAM, prefill.connectionId);
+  if (prefill?.database) search.set(DATA_COMPARE_DATABASE_PARAM, prefill.database);
+  if (prefill?.schema) search.set(DATA_COMPARE_SCHEMA_PARAM, prefill.schema);
+  if (prefill?.table) search.set(DATA_COMPARE_TABLE_PARAM, prefill.table);
+  url.search = search.toString();
   url.hash = "";
   return url.toString();
 }

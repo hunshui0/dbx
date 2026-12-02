@@ -2,7 +2,7 @@
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
   "description": "enables the default permissions",
-  "windows": ["main", "dbx-tab-*", "detached-tab-*", "plugin-floating-*"],
+  "windows": ["main", "dbx-tab-*", "detached-tab-*", "plugin-floating-*", "data-compare*"],
   "permissions": [
     "core:default",
     "core:window:allow-show",

@@ -30,6 +30,7 @@ function createTestI18n() {
           configExport: "导出当前配置",
           configExportAll: "导出全部配置",
           configImport: "导入配置",
+          configTransferMenu: "导入 / 导出",
           configImportPlaceholder: "粘贴 JSON",
           configImportSelectFile: "选择 JSON 文件",
           configImportAction: "导入",
@@ -201,19 +202,40 @@ describe("DataCompareConfigSelector", () => {
     expect(emitted.create).toHaveLength(1);
   });
 
-  it("emits export, exportAll, and validates/emits import JSON", async () => {
+  it("emits export, exportAll, and validates/emits import JSON from the transfer menu", async () => {
     const { host, emitted } = mountSelector({
       configs: [sampleConfig],
       activeConfigId: "cfg-1",
     });
 
-    (host.querySelector('[data-testid="data-compare-config-export"]') as HTMLButtonElement).click();
+    const openTransferMenu = async () => {
+      const trigger = host.querySelector('[data-testid="data-compare-config-transfer-menu"]') as HTMLButtonElement | null;
+      expect(trigger).not.toBeNull();
+      trigger!.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, button: 0 }));
+      trigger!.click();
+      await nextTick();
+      await nextTick();
+    };
+
+    await openTransferMenu();
+    const exportItem = document.body.querySelector('[data-testid="data-compare-config-export"]') as HTMLElement | null;
+    expect(exportItem).not.toBeNull();
+    exportItem!.click();
+    await nextTick();
     expect(emitted.export).toEqual([[sampleConfig]]);
 
-    (host.querySelector('[data-testid="data-compare-config-export-all"]') as HTMLButtonElement).click();
+    await openTransferMenu();
+    const exportAllItem = document.body.querySelector('[data-testid="data-compare-config-export-all"]') as HTMLElement | null;
+    expect(exportAllItem).not.toBeNull();
+    exportAllItem!.click();
+    await nextTick();
     expect(emitted.exportAll).toEqual([[[sampleConfig]]]);
 
-    (host.querySelector('[data-testid="data-compare-config-import"]') as HTMLButtonElement).click();
+    await openTransferMenu();
+    const importItem = document.body.querySelector('[data-testid="data-compare-config-import"]') as HTMLElement | null;
+    expect(importItem).not.toBeNull();
+    importItem!.click();
+    await nextTick();
     await nextTick();
 
     const textarea = document.body.querySelector('[data-testid="data-compare-config-import-input"]') as HTMLTextAreaElement;

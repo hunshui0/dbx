@@ -6,7 +6,7 @@ import { retryStartupAfterPreloadFailure } from "@/lib/startup/startupPreloadRec
 import { markStartupPhase } from "@/lib/startup/startupTiming";
 import { applyLegacyWebViewClass, isBlockingCompatFailure } from "@/lib/ui/legacyWebView";
 import { hydrateAppAppearance } from "@/lib/app/appAppearance";
-import { isFloatingPluginWindow } from "@/lib/app/windowContext";
+import { isDataCompareWindow, isFloatingPluginWindow } from "@/lib/app/windowContext";
 import { getPlatform } from "@/lib/backend/platform";
 import { isTauriRuntime } from "@/lib/backend/tauriRuntime";
 import { installWebKitClipboardGuard } from "@/lib/common/webkitClipboardGuard";
@@ -118,6 +118,18 @@ async function bootstrap() {
     // widget has no startup wizard, so release it as soon as the root is mounted.
     window.dispatchEvent(new Event("dbx:startup-ready"));
     void localeReady.catch(() => {});
+    return;
+  }
+  if (isDataCompareWindow()) {
+    const [{ default: i18n, loadSavedLocale }, { default: DataCompareWindow }] = await Promise.all([import("./i18n"), import("@/components/diff/DataCompareWindow.vue")]);
+    const localeReady = loadSavedLocale();
+    const compareApp = createApp(DataCompareWindow, { localeReady });
+    compareApp.use(createPinia());
+    compareApp.use(i18n);
+    compareApp.mount("#root");
+    window.dispatchEvent(new Event("dbx:startup-ready"));
+    void localeReady.catch(() => {});
+    installGlobalInputAttrs();
     return;
   }
   const [{ default: i18n, loadSavedLocale }, { default: App }] = await Promise.all([import("./i18n"), import("./StartupGate.vue")]);

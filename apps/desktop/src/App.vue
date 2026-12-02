@@ -5855,7 +5855,7 @@ onUnmounted(() => {
           @open-sql-file="dialogs.showSqlFileDialog.value = true"
           @open-sql-editor-file="openSqlFile"
           @open-schema-diff="dialogs.showSchemaDiffDialog.value = true"
-          @open-data-compare="dialogs.showDataCompareDialog.value = true"
+          @open-data-compare="dialogs.openDataCompare()"
           @open-backups="openSettings('backups')"
           @open-mcp-settings="openSettings('mcp')"
           @focus-workspace-window="tabWindowTransfer.focusWorkspaceWindow"

@@ -5,6 +5,9 @@ import { useI18n } from "vue-i18n";
 import { useConnectionStore } from "@/stores/connectionStore";
 import { useSettingsStore } from "@/stores/settingsStore";
 import { useToast } from "@/composables/useToast";
+import { openDataCompareWindow } from "@/lib/app/dataCompareWindow";
+import { isDataCompareWindow, type DataCompareWindowPrefill } from "@/lib/app/windowContext";
+import { isTauriRuntime } from "@/lib/backend/tauriRuntime";
 import { rememberExportPassphrase } from "@/lib/backend/exportPassphraseSession";
 import { hasSidebarLayoutEntries } from "@/lib/sidebar/sidebarLayout";
 import type { ConnectionConfigBundle } from "@/lib/connection/connectionConfigTransfer";
@@ -173,6 +176,19 @@ export function useDialogSources() {
   const settingsStore = useSettingsStore();
   const { toast } = useToast();
 
+  async function openDataCompare(prefill?: DataCompareWindowPrefill): Promise<void> {
+    if (isTauriRuntime() && !isDataCompareWindow()) {
+      const result = await openDataCompareWindow(prefill, t("dataCompare.windowTitle"));
+      if (result.opened) return;
+    }
+    dataComparePrefillConnectionId.value = prefill?.connectionId ?? "";
+    dataComparePrefillDatabase.value = prefill?.database ?? "";
+    dataComparePrefillSchema.value = prefill?.schema ?? "";
+    dataComparePrefillTable.value = prefill?.table ?? "";
+    dataCompareSessionId.value = null;
+    showDataCompareDialog.value = true;
+  }
+
   // Watchers for store source triggers (register only once)
   if (!watchersRegistered) {
     watchersRegistered = true;
@@ -225,13 +241,13 @@ export function useDialogSources() {
       () => connectionStore.dataCompareSource,
       (v) => {
         if (v) {
-          dataComparePrefillConnectionId.value = v.connectionId;
-          dataComparePrefillDatabase.value = v.database;
-          dataComparePrefillSchema.value = v.schema ?? "";
-          dataComparePrefillTable.value = v.tableName ?? "";
-          dataCompareSessionId.value = null;
-          showDataCompareDialog.value = true;
           connectionStore.dataCompareSource = null;
+          void openDataCompare({
+            connectionId: v.connectionId,
+            database: v.database,
+            schema: v.schema ?? "",
+            table: v.tableName ?? "",
+          });
         }
       },
     );
@@ -642,6 +658,7 @@ export function useDialogSources() {
     transferReexecuteTask,
     showSchemaDiffDialog,
     showDataCompareDialog,
+    openDataCompare,
     showSqlFileDialog,
     showDiagramDialog,
     showDocsDialog,
