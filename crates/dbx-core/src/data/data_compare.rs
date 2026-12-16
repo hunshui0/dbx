@@ -2466,6 +2466,7 @@ fn build_filtered_data_compare_select_sql(
             limit: Some(row_limit),
             offset: Some(offset),
             where_input: (!filter.is_empty()).then(|| filter.to_string()),
+            project_columns: true,
             ..Default::default()
         }),
         TablePaginationStrategy::FetchFirst => {
@@ -4803,6 +4804,8 @@ mod tests {
         let db2_sql =
             build_data_compare_select_sql(DatabaseType::Db2, "APP", "USERS", &source, &["ID".to_string()], 1000, 0);
         let tidb_sql = build_data_compare_select_sql(DatabaseType::Mysql, "app", "users", &target, &keys, 1000, 0);
+        assert!(db2_sql.starts_with("SELECT \"ID\", \"NAME\" FROM"), "{db2_sql}");
+        assert!(!db2_sql.contains("SELECT *"), "{db2_sql}");
         assert!(!db2_sql.contains("ID_ISS_ORG"));
         assert!(!tidb_sql.contains("id_iss_org"));
 
@@ -6435,6 +6438,8 @@ mod tests {
         let columns = vec!["ACCT_NO".into(), "客户\"姓名".into(), "SEQ".into()];
         let keys = vec!["ACCT_NO".into(), "SEQ".into()];
         let first = build_data_compare_select_sql(DatabaseType::Db2, "ODS", "FCKFH", &columns, &keys, 1000, 0);
+        assert!(first.starts_with("SELECT \"ACCT_NO\", \"客户\"\"姓名\", \"SEQ\" FROM"), "{first}");
+        assert!(!first.contains("SELECT *"), "{first}");
         assert!(first.ends_with("ORDER BY \"ACCT_NO\" ASC, \"SEQ\" ASC FETCH FIRST 1000 ROWS ONLY"), "{first}");
         for (offset, size) in [(1000, 1000), (2000, 17)] {
             let sql = build_data_compare_select_sql(DatabaseType::Db2, "ODS", "FCKFH", &columns, &keys, size, offset);
